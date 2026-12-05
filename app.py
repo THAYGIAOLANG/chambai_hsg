@@ -128,7 +128,6 @@ def extract_freopen_files(cpp_code):
     out_files = set()
     if not cpp_code:
         return inp_files, out_files
-    # Bắt mẫu freopen("TEN.INP", "r", stdin) hoặc fopen("TEN.INP", "r")
     for m in re.finditer(r'(?:freopen|fopen)\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"', cpp_code):
         fname = m.group(1).strip()
         mode = m.group(2).strip().lower()
@@ -147,10 +146,13 @@ def cleanup_temp_files(file_list):
             except Exception:
                 pass
 
-def call_gemini_with_fallback(prompt_content):
-    """Tự động gọi Gemini với cơ chế thử lại và chuyển model dự phòng khi gặp lỗi 503"""
+def call_gemini_with_fallback(prompt_content, prefer_pro=False):
+    """Tự động gọi Gemini với cơ chế thử lại và chuyển model dự phòng (hỗ trợ cả khóa AIzaSy... và AQ.Ab8...)"""
     client = genai.Client(api_key=GEMINI_API_KEY)
-    models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    if prefer_pro:
+        models_to_try = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    else:
+        models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
     last_err = ""
     
     for model_name in models_to_try:
@@ -423,7 +425,6 @@ def run_testcase_smart(exec_file, input_data, inp_candidates, out_candidates, ti
     
     cmd_run = f'"{os.path.abspath(exec_file)}"' if os.name == 'nt' else f'./{exec_file}'
 
-    # 1. Xóa sạch các file output cũ để tránh đọc nhầm kết quả test trước
     for f_out in out_candidates:
         if f_out and f_out not in ["cin", "cout"] and os.path.exists(f_out):
             try:
@@ -431,7 +432,6 @@ def run_testcase_smart(exec_file, input_data, inp_candidates, out_candidates, ti
             except Exception:
                 pass
 
-    # 2. Ghi dữ liệu đầu vào vào tất cả các file input ứng viên
     for f_in in inp_candidates:
         if f_in and f_in not in ["cin", "cout"]:
             try:
@@ -456,7 +456,6 @@ def run_testcase_smart(exec_file, input_data, inp_candidates, out_candidates, ti
             return "RTE", "", exec_time
 
         output_res = ""
-        # 3. Ưu tiên đọc từ file output nếu chương trình có ghi ra file
         for f_out in out_candidates:
             if f_out and f_out not in ["cin", "cout"] and os.path.exists(f_out):
                 try:
@@ -468,7 +467,6 @@ def run_testcase_smart(exec_file, input_data, inp_candidates, out_candidates, ti
                 except Exception:
                     pass
 
-        # 4. Fallback: nếu không có file output hoặc file rỗng, lấy từ stdout (cin/cout)
         if output_res == "":
             output_res = process.stdout.strip()
 
@@ -543,6 +541,7 @@ st.sidebar.title("📌 Hệ Thống Xác Thực")
 
 role_option = st.sidebar.radio("Bạn muốn truy cập vào:", ["👨‍🎓 Góc Học Sinh Luyện Đề", "👨‍🏫 Bàn Làm Việc Giáo Viên"])
 
+st.sidebar.caption("⚡ Engine AI: **Gemini 2.5 Pro / Flash** (Tier 1 Active)")
 st.sidebar.markdown("---")
 
 if role_option == "👨‍🎓 Góc Học Sinh Luyện Đề":
@@ -800,7 +799,6 @@ if role_option == "👨‍🎓 Góc Học Sinh Luyện Đề":
                         gen_script = prob.get("gen_code", "")
                         teacher_code_str = prob.get("code_mau", "")
 
-                        # Tự động gom toàn bộ tên file .INP / .OUT (từ cấu hình đề + dò trong code mẫu + dò trong code HS)
                         t_in_set, t_out_set = extract_freopen_files(teacher_code_str)
                         s_in_set, s_out_set = extract_freopen_files(final_code_to_grade)
 
@@ -813,7 +811,7 @@ if role_option == "👨‍🎓 Góc Học Sinh Luyện Đề":
                             | all_out_candidates
                         )
 
-                        with st.spinner("⏳ Đang biên dịch code mẫu và sinh bộ 5 testcase tự động..."):
+                        with st.spinner("⏳ Đang biên dịch code mẫu, sinh bộ 5 testcase và phân tích thuật toán chuyên sâu..."):
                             try:
                                 with open("teacher.cpp", "w", encoding="utf-8") as f:
                                     f.write(teacher_code_str)
@@ -839,10 +837,7 @@ if role_option == "👨‍🎓 Góc Học Sinh Luyện Đề":
                                         if not test_inp:
                                             test_inp = prob.get("sample_in_1", "")
 
-                                        # Chạy code mẫu của Thầy (đồng bộ I/O thông minh)
                                         t_status, correct_out, _ = run_testcase_smart("teacher.exec", test_inp, all_inp_candidates, all_out_candidates, time_limit=2.0)
-                                        
-                                        # Chạy code học sinh (đồng bộ I/O thông minh)
                                         status, student_out, exec_t = run_testcase_smart("student.exec", test_inp, all_inp_candidates, all_out_candidates, time_limit=1.0)
                                         total_exec_time += exec_t
                                         
@@ -881,23 +876,32 @@ if role_option == "👨‍🎓 Góc Học Sinh Luyện Đề":
                                     status_display = f"AC ({passed_tests}/5 Test)" if passed_tests == 5 else f"WA ({passed_tests}/5 Test)"
 
                                     prompt_text = f"""
-                                    Bạn là Giáo viên Tin học bồi dưỡng HSG. Nhận xét cực kỳ ngắn gọn bài C++ dưới đây:
-                                    [ĐỀ BÀI]: {prob['de_bai'][:150]}
-                                    [KẾT QUẢ CHẤM]: {passed_tests}/5 test đúng ({calculated_score}/10đ).
-                                    [CODE HỌC SINH]:
-                                    {final_code_to_grade}
+                                    Bạn là Huấn luyện viên trưởng đội tuyển HSG Tin học (C++). Hãy chẩn đoán và phân tích chuyên sâu bài làm của học sinh dựa trên đề bài và kết quả chạy 5 bộ test thực nghiệm (gồm test mẫu, test biên, test bẫy và test giới hạn lớn N):
 
-                                    YÊU CẦU TRẢ VỀ DẠNG MARKDOWN CẮT GỌT TỐI ĐA (TỔNG KHÔNG QUÁ 3 DÒNG):
-                                    * **🔍 Đánh giá thuật toán:** <Nhận xét 1 câu ngắn gọn>
-                                    * **💡 Hướng tối ưu:** <Chỉ ra 1 ý tưởng thuật toán/độ phức tạp O() để đạt điểm tối đa>
+                                    [ĐỀ BÀI & GIỚI HẠN]:
+                                    {prob['de_bai']}
+
+                                    [KẾT QUẢ CHẤM THỰC TẾ]: {passed_tests}/5 test đạt ({calculated_score}/10.0 điểm).
+                                    [CHI TIẾT TỪNG TEST]:
+                                    {json.dumps(test_results_detail, ensure_ascii=False)}
+
+                                    [MÃ NGUỒN HỌC SINH]:
+                                    ```cpp
+                                    {final_code_to_grade}
+                                    ```
+
+                                    YÊU CẦU PHÂN TÍCH CHUYÊN SÂU (Trình bày súc tích, rõ ràng, chuẩn thuật ngữ Tin học):
+                                    * **🔍 Đánh giá độ phức tạp & Đối chiếu giới hạn:** Xác định độ phức tạp thời gian $O(...)$ và bộ nhớ $O(...)$ của bài làm hiện tại; chỉ rõ có vượt quá giới hạn thời gian (TLE) ở test lớn nhất hay không.
+                                    * **⚠️ Bắt lỗi logic, bẫy biên & kiểu dữ liệu:** Chỉ rõ nguyên nhân cụ thể nếu bị WA/TLE/RTE (ví dụ: tràn số `int` cần đổi sang `long long`, sai trường hợp biên $N=1$, thiếu `ios_base::sync_with_stdio(false)`...).
+                                    * **💡 Chiến lược tối ưu đạt 10/10:** Đề xuất hướng cải tiến thuật toán hoặc cấu trúc dữ liệu (VD: Mảng cộng dồn, Tìm kiếm nhị phân, Quy hoạch động, Hai con trỏ...) để đạt điểm tối đa.
                                     """
                                     
                                     clean_prompt = sanitize_text(prompt_text)
                                     feedback_text = ""
                                     try:
-                                        feedback_text = call_gemini_with_fallback(clean_prompt)
+                                        feedback_text = call_gemini_with_fallback(clean_prompt, prefer_pro=True)
                                     except Exception:
-                                        feedback_text = "* **🔍 Đánh giá thuật toán:** Cần kiểm tra kỹ các test dữ liệu lớn.\n* **💡 Hướng tối ưu:** Tối ưu cấu trúc dữ liệu và kiểu số nguyên lớn."
+                                        feedback_text = "* **🔍 Đánh giá thuật toán:** Cần kiểm tra kỹ độ phức tạp ở các test dữ liệu lớn.\n* **💡 Hướng tối ưu:** Tối ưu cấu trúc dữ liệu và dùng kiểu `long long` tránh tràn số."
 
                                     latest_all_subs = db_get("submissions", st.session_state['submissions_db'])
                                     if not isinstance(latest_all_subs, dict):
@@ -968,7 +972,7 @@ if role_option == "👨‍🎓 Góc Học Sinh Luyện Đề":
                         st.markdown("### 📋 Kết Quả Chi Tiết 5 Bộ Test Sinh Động:")
                         st.dataframe(res["test_details"], width="stretch")
 
-                    st.markdown("### 💡 Gợi Ý Tối Ưu Từ Thầy AI:")
+                    st.markdown("### 💡 Chẩn Đoán & Gợi Ý Tối Ưu Từ Huấn Luyện Viên AI:")
                     st.markdown(res['nhan_xet_ai'])
 
         with student_tab2:
@@ -1139,7 +1143,7 @@ else:
                             base_name = os.path.splitext(topic_file.name)[0].replace("_", " ")
                             final_topic_label = f"{batch_pkg_type}: {base_name}"
 
-                        with st.spinner("⏳ Đang đọc tệp và nhờ AI bóc tách từng bài, viết code C++ mẫu và bộ sinh test Python..."):
+                        with st.spinner("⏳ Đang đọc tệp và nhờ AI Pro bóc tách từng bài, viết code C++ mẫu và bộ sinh test Python..."):
                             try:
                                 if topic_file.name.endswith(".pdf"):
                                     raw_doc_text = extract_text_from_pdf(topic_file)
@@ -1183,7 +1187,7 @@ else:
                                 {raw_doc_text}
                                 """
 
-                                raw_ai_text = call_gemini_with_fallback(batch_prompt)
+                                raw_ai_text = call_gemini_with_fallback(batch_prompt, prefer_pro=True)
                                 is_vis_flag = (default_vis_batch == "👁️ HIỆN (Mở cho học sinh ngay)")
                                 cleaned_batch = parse_batch_problems_by_tags(raw_ai_text, is_vis_flag, final_topic_label, batch_pkg_type)
 
@@ -1497,7 +1501,7 @@ else:
                     if not GEMINI_API_KEY:
                         st.error("Chưa cấu hình GEMINI_API_KEY!")
                     else:
-                        with st.spinner("🤖 AI đang viết lại mã sinh test..."):
+                        with st.spinner("🤖 AI Pro đang viết lại mã sinh test..."):
                             try:
                                 ai_gen_prompt = f"""
                                 Viết MÃ NGUỒN PYTHON chứa hàm `generate_test(test_id)` trả về chuỗi String Input tương ứng:
@@ -1512,7 +1516,7 @@ else:
 
                                 CHỈ TRẢ VỀ DUY NHẤT ĐOẠN CODE PYTHON:
                                 """
-                                raw_text = call_gemini_with_fallback(ai_gen_prompt)
+                                raw_text = call_gemini_with_fallback(ai_gen_prompt, prefer_pro=True)
                                 code_cleaned = raw_text.replace("```python", "").replace("```", "").strip()
                                 st.session_state[gen_widget_key] = code_cleaned
                                 st.toast("✅ Đã cập nhật mã sinh test!", icon="🤖")

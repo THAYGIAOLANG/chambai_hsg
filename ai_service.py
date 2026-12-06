@@ -32,12 +32,12 @@ def extract_text_from_docx(docx_file):
     return sanitize_text("\n".join(full_text))
 
 def call_gemini_with_fallback(prompt_content, prefer_pro=False):
-    """Tự động gọi Gemini với cơ chế thử lại và chuyển model dự phòng (hỗ trợ cả khóa AIzaSy... và AQ.Ab8...)"""
+    """Tự động gọi Gemini với cơ chế thử lại và chuyển model dự phòng (tự động bỏ qua model bị 404/ngừng hỗ trợ)"""
     client = genai.Client(api_key=GEMINI_API_KEY)
     if prefer_pro:
-        models_to_try = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+        models_to_try = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
     else:
-        models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
+        models_to_try = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
     last_err = ""
 
     for model_name in models_to_try:
@@ -51,11 +51,15 @@ def call_gemini_with_fallback(prompt_content, prefer_pro=False):
                     return response.text
             except Exception as e:
                 last_err = str(e)
+                # Nếu model bị ngừng hỗ trợ / không tồn tại (404), chuyển ngay sang model dự phòng tiếp theo
+                if "404" in last_err or "NOT_FOUND" in last_err:
+                    break
+                # Nếu máy chủ quá tải hoặc chạm giới hạn tốc độ tạm thời, chờ 1.5s rồi thử lại
                 if "503" in last_err or "UNAVAILABLE" in last_err or "429" in last_err:
                     time.sleep(1.5)
                     continue
                 raise e
-    raise Exception(f"Các máy chủ AI đều đang bận, thầy vui lòng thử lại sau vài giây. ({last_err})")
+    raise Exception(f"Không thể gọi máy chủ AI (đã thử hết các model dự phòng). Chi tiết: {last_err}")
 
 def parse_batch_problems_by_tags(raw_text, is_vis_flag, topic_name, pkg_type):
     """Bóc tách danh sách bài tập theo thẻ phân tách để tránh tuyệt đối lỗi ký tự \ trong LaTeX và C++"""
